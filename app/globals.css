@@ -247,3 +247,27 @@ input[type="range"]::-moz-range-thumb {
 .playlist-scroll::-webkit-scrollbar-thumb:hover {
   background: linear-gradient(45deg, #ff1493, #ba55d3);
 }
+
+/* Moving candy stripes on the downloader progress bar */
+.download-progress-stripes {
+  background-image:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.35) 25%, transparent 25%, transparent 50%, rgba(255, 255, 255, 0.35) 50%, rgba(255, 255, 255, 0.35) 75%, transparent 75%, transparent),
+    linear-gradient(to right, #f472b6, #e879f9, #8b5cf6);
+  background-size: 16px 16px, 100% 100%;
+  animation: download-stripes 0.8s linear infinite;
+}
+
+@keyframes download-stripes {
+  from {
+    background-position: 0 0, 0 0;
+  }
+  to {
+    background-position: 16px 0, 0 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .download-progress-stripes {
+    animation: none;
+  }
+}
