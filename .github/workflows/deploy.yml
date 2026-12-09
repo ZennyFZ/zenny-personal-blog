@@ -1,0 +1,195 @@
+name: Build and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "deploy = build the ref below and ship it; rollback = switch the VPS back"
+        type: choice
+        options: [deploy, rollback]
+        default: deploy
+      ref:
+        description: "Commit/branch to build (empty = the selected branch head)"
+        required: false
+        default: ""
+      rollback_to:
+        description: "Release SHA for rollback (empty = previous release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  APP_NAME: zenny-blog
+
+concurrency:
+  # One deploy at a time per app; PR builds cancel their own older runs.
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.ref) || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    if: github.event_name != 'workflow_dispatch' || inputs.action == 'deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.rev.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Resolve commit
+        id: rev
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # >>> BUILD
+      # Install, build and copy the runnable release into ./release
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: pnpm build
+
+      - name: Assemble standalone release
+        run: |
+          test -f .next/standalone/server.js
+          mkdir -p release/.next
+          # Copy everything including hidden files (.next/ inside standalone).
+          cp -a .next/standalone/. release/
+          cp -a .next/static release/.next/static
+          cp -a public release/public
+          du -sh release
+
+      # CI-only: boot the bundle exactly as the VPS does and probe it.
+      - name: Smoke test standalone server
+        run: |
+          SMOKE_DIR="$RUNNER_TEMP/smoke"
+          cp -a release "$SMOKE_DIR"
+          cd "$SMOKE_DIR"
+          PORT=3250 HOSTNAME=127.0.0.1 NODE_ENV=production node server.js > "$RUNNER_TEMP/server.log" 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          BASE=http://127.0.0.1:3250
+          for i in $(seq 1 30); do
+            curl -s -o /dev/null "$BASE/" && break
+            sleep 1
+          done
+          fail=0
+          check() {
+            code=$(curl -s -o /dev/null -w '%{http_code}' -m 30 "$BASE$1" || true)
+            echo "GET $1 -> HTTP $code"
+            if [ "$code" -ge 500 ] || [ "$code" = "000" ]; then fail=1; fi
+          }
+          check /
+          check /downloader
+          check /gallery
+          check /icon.png
+          check "/_next/static/$(cd .next/static && find . -name '*.css' | head -n 1 | sed 's#^\./##')"
+          # Without DOWNLOAD_API_* the route must answer 404/503, never crash.
+          check "/api/download?id=x"
+          if [ "$fail" != 0 ]; then
+            echo "::error::Smoke test failed"; cat "$RUNNER_TEMP/server.log"; exit 1
+          fi
+          kill -0 "$SERVER_PID"
+      # <<< BUILD
+
+      - name: Package release
+        run: |
+          echo "${{ steps.rev.outputs.sha }}" > release/RELEASE
+          tar -C release -czf bundle.tar.gz .
+          ls -lh bundle.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle
+          path: bundle.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && vars.AUTO_DEPLOY == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: ${{ vars.PUBLIC_URL }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundle
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Ship and activate
+        id: ship
+        run: >-
+          ssh -i ~/.ssh/deploy_key -p "${{ vars.DEPLOY_PORT }}"
+          -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=15
+          "${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}"
+          deploy "$APP_NAME" "${{ needs.build.outputs.sha }}" < bundle.tar.gz
+
+      - name: Public smoke test
+        if: vars.PUBLIC_URL != ''
+        run: |
+          curl -fsS -o /dev/null --retry 6 --retry-delay 5 --retry-all-errors -m 20 \
+            -w 'HTTP %{http_code} in %{time_total}s\n' "${{ vars.PUBLIC_URL }}"
+
+      - name: Roll back after failed smoke test
+        if: failure() && steps.ship.outcome == 'success'
+        run: >-
+          ssh -i ~/.ssh/deploy_key -p "${{ vars.DEPLOY_PORT }}"
+          -o BatchMode=yes -o StrictHostKeyChecking=yes
+          "${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}"
+          rollback "$APP_NAME"
+
+  rollback:
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'rollback'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Roll back
+        env:
+          ROLLBACK_TO: ${{ inputs.rollback_to }}
+        run: >-
+          ssh -i ~/.ssh/deploy_key -p "${{ vars.DEPLOY_PORT }}"
+          -o BatchMode=yes -o StrictHostKeyChecking=yes
+          "${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}"
+          rollback "$APP_NAME" $ROLLBACK_TO
