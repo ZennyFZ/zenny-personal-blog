@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 const JOB_LIFETIME_MS = 30 * 60 * 1000;
 const MESSAGE_ROTATION_MS = 4000;
 const PROGRESS_TICK_MS = 500;
+const HISTORY_PAGE_SIZE = 20;
 
 const ACTIVE_STATUSES: ReadonlySet<DownloadJobStatus> = new Set(["queued", "downloading", "uploading"]);
 
@@ -105,6 +106,7 @@ export function DownloadSection() {
   const [percent, setPercent] = useState(0);
   const [message, setMessage] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  const [visibleCount, setVisibleCount] = useState(HISTORY_PAGE_SIZE);
 
   const pendingId = isActive(job) ? job?.id : undefined;
   const stage: DownloadStage | null = submitting ? "sending" : job?.status ?? null;
@@ -267,6 +269,9 @@ export function DownloadSection() {
   const showProgress = !!stage && !error;
   const ended = stage === "failed" || stage === "cancelled";
   const rounded = Math.round(percent);
+  const [messageLine, messageKaomoji] = message.split("  ");
+  const visibleHistory = history.slice(0, visibleCount);
+  const hiddenCount = history.length - visibleHistory.length;
 
   return (
     <div className="space-y-6">
@@ -304,7 +309,9 @@ export function DownloadSection() {
         {showProgress && (
           <div className="mt-4 space-y-1.5">
             <div className="flex items-end justify-between gap-3 text-sm text-violet-950">
-              <p aria-hidden="true" className="min-h-[1.25rem] leading-snug">{message}</p>
+              <p aria-hidden="true" className="min-h-[1.25rem] leading-snug">
+                {messageLine}{messageKaomoji && <> <span className="whitespace-nowrap">{messageKaomoji}</span></>}
+              </p>
               <span aria-hidden="true" className="pixelated-font shrink-0 text-xs tabular-nums text-violet-700">{rounded}%</span>
             </div>
             <div
@@ -366,7 +373,7 @@ export function DownloadSection() {
           </p>
         ) : (
           <ul className="mt-4 max-h-[28rem] space-y-2 overflow-y-auto pr-1">
-            {history.map((entry) => {
+            {visibleHistory.map((entry) => {
               const state = entryState(entry, now);
               const badge = entryBadge[state];
               return (
@@ -425,6 +432,16 @@ export function DownloadSection() {
               );
             })}
           </ul>
+        )}
+        {hiddenCount > 0 && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="mt-3 w-full border-pink-300 text-purple-800 hover:bg-pink-50"
+            onClick={() => setVisibleCount((count) => count + HISTORY_PAGE_SIZE)}
+          >
+            Show more ({hiddenCount.toLocaleString("en-US")} older)
+          </Button>
         )}
       </Card>
     </div>
