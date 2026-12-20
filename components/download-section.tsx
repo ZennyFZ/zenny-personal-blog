@@ -266,7 +266,10 @@ export function DownloadSection() {
     if (window.confirm("Clear all saved download links from this browser?")) setHistory(saveHistory([]));
   }
 
-  const showProgress = !!stage && !error;
+  const statusError = error || (job?.status === "failed" && job.errorCode === "facebook_video_unavailable"
+    ? "The downloader couldn't read this video from Facebook. Check whether it plays in a private browser window without signing in."
+    : "");
+  const showProgress = !!stage && !statusError;
   const ended = stage === "failed" || stage === "cancelled";
   const rounded = Math.round(percent);
   const [messageLine, messageKaomoji] = message.split("  ");
@@ -303,7 +306,7 @@ export function DownloadSection() {
         </form>
 
         <p role="status" className="sr-only">
-          {error || (stage ? `${stageLabel[stage]}${stage === "complete" ? "" : `, ${rounded}%`}` : "")}
+          {statusError || (stage ? `${stageLabel[stage]}${stage === "complete" ? "" : `, ${rounded}%`}` : "")}
         </p>
 
         {showProgress && (
@@ -336,7 +339,7 @@ export function DownloadSection() {
           </div>
         )}
 
-        {error && <p className="mt-3 text-sm text-violet-950">{error}</p>}
+        {statusError && <p className="mt-3 text-sm text-violet-950">{statusError}</p>}
         {paused && pendingId && (
           <Button variant="outline" className="mt-2" onClick={() => { setPaused(false); setError(""); }}>
             Check status again

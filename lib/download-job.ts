@@ -18,6 +18,7 @@ export const downloadJobSchema = z.object({
   status: downloadJobStatus,
   progress: z.number().int().min(0).max(100).optional(),
   downloadUrl: httpsUrl.optional(),
+  errorCode: z.literal("facebook_video_unavailable").optional(),
 }).refine((job) => job.status !== "complete" || job.downloadUrl !== undefined);
 
 export type DownloadJob = z.infer<typeof downloadJobSchema>;
